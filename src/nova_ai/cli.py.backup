@@ -1,0 +1,137 @@
+import argparse
+import json
+import os
+import sqlite3
+from pathlib import Path
+
+BASE_DIR = Path.home() / "nova-ai"
+DATA_DIR = BASE_DIR / "data"
+DB_PATH = DATA_DIR / "memory.db"
+CONFIG_PATH = BASE_DIR / "config.json"
+DEFAULT_PROJECT = Path.home() / "workspace" / "nova-os-1"
+
+def init_db():
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    with sqlite3.connect(DB_PATH) as db:
+        db.execute("""
+            CREATE TABLE IF NOT EXISTS memories (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                project TEXT NOT NULL,
+                content TEXT NOT NULL,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )
+        """)
+
+def get_config():
+    if CONFIG_PATH.exists():
+        return json.loads(CONFIG_PATH.read_text())
+    return {"project": str(DEFAULT_PROJECT)}
+
+def cmd_status(args):
+    init_db()
+    config = get_config()
+    project = Path(config["project"])
+
+    print("NOVA AI v0.1.0")
+    print(f"Project: {project}")
+    print(f"Project exists: {project.exists()}")
+    print(f"Memory database: {DB_PATH}")
+    print(f"Database exists: {DB_PATH.exists()}")
+
+    if project.exists():
+        print(f"Git repository: {(project / '.git').exists()}")
+
+def cmd_scan(args):
+    project = Path(args.path).expanduser().resolve()
+    if not project.exists():
+        print(f"Project not found: {project}")
+        return
+
+    ignored = {".git", "build", "node_modules", ".venv", "__pycache__"}
+    files = []
+
+    for root, dirs, names in os.walk(project):
+        dirs[:] = [d for d in dirs if d not in ignored]
+        for name in names:
+            path = Path(root) / name
+            try:
+                if path.stat().st_size > 2_000_000:
+                    continue
+            except OSError:
+                continue
+            files.append(path)
+
+    print(f"Project: {project}")
+    print(f"Files discovered: {len(files)}")
+    print("")
+
+    for path in sorted(files)[:300]:
+        print(path.relative_to(project))
+
+    if len(files) > 300:
+        print(f"... and {len(files) - 300} more files")
+
+def cmd_memory(args):
+    init_db()
+    with sqlite3.connect(DB_PATH) as db:
+        if args.action == "add":
+            content = args.content.strip()
+            if not content:
+                print("Memory cannot be empty.")
+                return
+            db.execute(
+                "INSERT INTO memories (project, content) VALUES (?, ?)",
+                (args.project, content),
+            )
+            db.commit()
+            print("Memory saved.")
+        else:
+            rows = db.execute(
+                "SELECT id, created_at, content FROM memories "
+                "WHERE project = ? ORDER BY id DESC",
+                (args.project,),
+            ).fetchall()
+            if not rows:
+                print("No memories.")
+                return
+            for row in rows:
+                print(f"[{row[0]}] {row[1]}")
+                print(row[2])
+                print()
+
+def cmd_config(args):
+    BASE_DIR.mkdir(parents=True, exist_ok=True)
+    config = get_config()
+    config["project"] = str(Path(args.path).expanduser().resolve())
+    CONFIG_PATH.write_text(json.dumps(config, indent=2))
+    print(f"Project set to: {config['project']}")
+
+def main():
+    parser = argparse.ArgumentParser(
+        prog="nova-ai",
+        description="NOVA AI local engineering agent",
+    )
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    status = sub.add_parser("status", help="Show NOVA AI status")
+    status.set_defaults(func=cmd_status)
+
+    scan = sub.add_parser("scan", help="Scan a project directory")
+    scan.add_argument("path", nargs="?", default=str(DEFAULT_PROJECT))
+    scan.set_defaults(func=cmd_scan)
+
+    config = sub.add_parser("config", help="Configure target project")
+    config.add_argument("path")
+    config.set_defaults(func=cmd_config)
+
+    memory = sub.add_parser("memory", help="Manage project memory")
+    memory.add_argument("action", choices=["add", "list"])
+    memory.add_argument("--project", default="nova-os")
+    memory.add_argument("--content", default="")
+    memory.set_defaults(func=cmd_memory)
+
+    args = parser.parse_args()
+    args.func(args)
+
+if __name__ == "__main__":
+    main()
